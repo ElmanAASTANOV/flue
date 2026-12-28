@@ -5,6 +5,7 @@ use crate::body::{Counted, Out, Passing, Squeezed, Upload, whole};
 use crate::cache::{self, Taking};
 use crate::files;
 use crate::gate;
+use crate::seen::{self, One};
 use crate::world::{Plan, RoutePlan, SitePlan, Who, World, owner};
 use hyper::body::{Body, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -88,6 +89,8 @@ pub struct Visit {
     pub pool: Pool,
     pub ip: IpAddr,
     pub secure: bool,
+    /// The copy that got the request of this moment.
+    pub to: RefCell<Option<Arc<Target>>>,
 }
 
 /// A short answer from Flue itself.
@@ -112,7 +115,15 @@ pub async fn answer(visit: Rc<Visit>, request: Request<Incoming>) -> Result<Resp
     let plan = visit.world.plan();
     let start = Instant::now();
     let line = plan.settings.log_requests.then(|| format!("{} {} {}", request.method(), host_of(&request).unwrap_or_default(), request.uri()));
+    let seen = visit.world.seen.is_watched().then(|| {
+        let at = plan.site(&host_of(&request)?)?.site.host.clone();
+        Some((at, request.method().to_string(), seen::short(request.uri().path())))
+    }).flatten();
     let mut answer = site(&visit, &plan, request).await;
+    let to = visit.to.take();
+    if let Some((at, method, path)) = seen {
+        visit.world.seen.add(One { at, method, path, to: to.map(|t| t.address.clone()), status: answer.status().as_u16(), took: start.elapsed() });
+    }
     if let Some(line) = line {
         // Control signs in an address could play tricks on whoever reads the log. The library lets none through.
         println!("{} {line} {} {} ms", visit.ip, answer.status().as_u16(), start.elapsed().as_millis());
@@ -446,8 +457,12 @@ async fn pass(visit: &Visit, site: &SitePlan, route: &RoutePlan, path: &str, hos
     let mut tried: Vec<Arc<Target>> = Vec::new();
 
     let (mut answer, active, sender) = loop {
-        let Some(active) = route.group.pick(visit.ip, &tried) else { return say(StatusCode::BAD_GATEWAY, "The app behind this address does not answer. Maybe it is just starting.") };
+        let Some(active) = route.group.pick(visit.ip, &tried) else {
+            visit.to.take();
+            return say(StatusCode::BAD_GATEWAY, "The app behind this address does not answer. Maybe it is just starting.");
+        };
         let target = active.0.clone();
+        visit.to.replace(Some(target.clone()));
         let (mut sender, used) = match visit.pool.take(&target.address).await {
             Some(sender) => (sender, true),
             None => match open(&target.address).await {

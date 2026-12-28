@@ -34,10 +34,16 @@ android:['Android',[['Get the certificate','It goes to your downloads.'+get],['I
 mac:['Mac',[['Get the certificate','Then open the file. Keychain Access takes it in.'+get],['Trust it','In Keychain Access, open '+name+' with a double click. Under <i>Trust</i>, choose <i>Always Trust</i>.'],back]],
 windows:['Windows',[['Get the certificate','Then open the file and click <i>Install Certificate</i>.'+get],['Choose the place','Pick <i>Place all certificates in the following store</i>, then <i>Trusted Root Certification Authorities</i>.'],back]],
 linux:['Linux',[['Get the certificate',get],['Add it to your browser','In its settings, search for <i>certificates</i>. Under <i>Authorities</i>, choose <i>Import</i>, pick the file and let it vouch for websites.'],back]]}
+if(/Android.*Firefox/.test(agent))how.android[1].splice(2,0,['Tell Firefox','It does not use the certificates of the phone by itself. In its settings, open <i>About Firefox</i> and tap the logo five times. Go back, open <i>Secret Settings</i> and switch on <i>Use third party CA certificates</i>. Or use Chrome.'])
 const $=(i)=>document.getElementById(i)
 function show(k){$('n').innerHTML=Object.entries(how).map(([i,[t]])=>`<button data-k=${i} aria-pressed=${i===k}>${t}</button>`).join('');$('o').innerHTML=how[k][1].map(([t,x])=>`<li><div><b>${t}</b><span>${x}</span></div></li>`).join('')}
 $('n').onclick=(e)=>e.target.dataset.k&&show(e.target.dataset.k)
 show(/iPhone|iPad|iPod/.test(agent)||/Mac/.test(agent)&&navigator.maxTouchPoints>1?'iphone':/Android/.test(agent)?'android':/Windows/.test(agent)?'windows':/Mac/.test(agent)?'mac':'linux')
-async function check(){if(!document.hidden)try{await fetch('%CHECK%',{mode:'no-cors',cache:'no-store'});document.documentElement.className='yes';$('h').textContent='All set';$('s').textContent='Your addresses at home open here without a warning.';return}catch{}setTimeout(check,3000)}
+const sure='%CHECK%'.replace('*','c'+Math.random().toString(36).slice(2,10)),opens=(u)=>fetch(u,{mode:'no-cors',cache:'no-store'}).then(()=>true,()=>false)
+async function check(){
+if(!document.hidden){
+if(sure&&await opens(sure)){document.documentElement.className='yes';$('h').textContent='All set';$('s').textContent='Your addresses at home open here without a warning.';return}
+if(await opens('%OPEN%/.flue/ok'))$('w').textContent=sure?'Not done yet. %HOST% may open here, but only because you once went on despite the warning. After the steps above, no address warns any more.':'This browser opens %HOST%. If it shows no warning there, you are done.'}
+setTimeout(check,3000)}
 check()
 </script></html>

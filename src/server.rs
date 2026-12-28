@@ -3,6 +3,7 @@
 use crate::body::Error;
 use crate::proxy::{self, Pool, Visit, connect};
 use crate::stream::{Line, Stream};
+use crate::seen::One;
 use crate::world::{ForwardPlan, Role, World};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::cell::RefCell;
@@ -12,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
@@ -104,7 +105,7 @@ async fn listen(world: Arc<World>, port: u16, listener: TcpListener, pool: Pool,
         let (world, pool, closing) = (world.clone(), pool.clone(), closing.clone());
         tokio::task::spawn_local(async move {
             match role {
-                Role::Forward(f) => forward(world, f, ip, Stream::new(Line::Plain(line), seat)).await,
+                Role::Forward(f) => forward(world, f, port, ip, Stream::new(Line::Plain(line), seat)).await,
                 Role::Http => web(world, pool, ip, false, Stream::new(Line::Plain(line), seat), closing).await,
                 Role::Https => {
                     let Some(tls) = plan.tls.clone() else { return };
@@ -119,7 +120,7 @@ async fn listen(world: Arc<World>, port: u16, listener: TcpListener, pool: Pool,
 }
 
 async fn web(world: Arc<World>, pool: Pool, ip: IpAddr, secure: bool, line: Stream, mut closing: watch::Receiver<bool>) {
-    let visit = Rc::new(Visit { world, pool, ip, secure });
+    let visit = Rc::new(Visit { world, pool, ip, secure, to: RefCell::default() });
     let service = hyper::service::service_fn(move |request| proxy::answer(visit.clone(), request));
     let connection = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(IDLE).max_buf_size(16 * 1024)
         .serve_connection(TokioIo::new(line), service).with_upgrades();
@@ -135,14 +136,19 @@ async fn web(world: Arc<World>, pool: Pool, ip: IpAddr, secure: bool, line: Stre
 }
 
 /// Passes on a port as it is, web or not.
-async fn forward(world: Arc<World>, plan: Arc<ForwardPlan>, ip: IpAddr, mut visitor: Stream) {
+async fn forward(world: Arc<World>, plan: Arc<ForwardPlan>, port: u16, ip: IpAddr, mut visitor: Stream) {
     plan.count.requests.fetch_add(1, Relaxed);
     let mut tried = Vec::new();
     while let Some(active) = plan.group.pick(ip, &tried) {
         let target = active.0.clone();
+        let start = Instant::now();
         match connect(&target.address).await {
             Ok(mut app) => {
                 target.down.store(false, Relaxed);
+                // What goes on inside is not ours to read. It may not even be the web.
+                if world.seen.is_watched() {
+                    world.seen.add(One { at: format!(":{port}"), method: String::new(), path: String::new(), to: Some(target.address.clone()), status: 0, took: start.elapsed() });
+                }
                 if let Ok((_, out)) = tokio::io::copy_bidirectional_with_sizes(&mut visitor, &mut app, 8192, 8192).await {
                     plan.count.bytes.fetch_add(out, Relaxed);
                 }

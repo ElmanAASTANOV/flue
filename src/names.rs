@@ -2,6 +2,7 @@
 //! Computers and phones ask the whole network for such names (mDNS). The device's own name is not ours: the system
 //! already answers for that, on the same port.
 
+use crate::tls::CHECK;
 use crate::world::World;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashSet;
@@ -151,9 +152,10 @@ pub async fn run(world: Arc<World>, mut changed: tokio::sync::watch::Receiver<()
     loop {
         changed.mark_unchanged();
         let mine = names(&world);
-        if !mine.is_empty() {
+        let check = world.plan().trust.as_ref().is_some_and(|t| t.sure);
+        if !mine.is_empty() || check {
             tokio::select! {
-                e = serve(&mine) => {
+                e = serve(&mine, check) => {
                     if let Err(e) = e {
                         println!("Names at home don't work: {e}");
                     }
@@ -167,7 +169,8 @@ pub async fn run(world: Arc<World>, mut changed: tokio::sync::watch::Receiver<()
     }
 }
 
-async fn serve(mine: &[String]) -> std::io::Result<()> {
+/// With `check`, also for every name that the page about trust makes up.
+async fn serve(mine: &[String], check: bool) -> std::io::Result<()> {
     let socket = open()?;
     let group = SocketAddrV4::new(GROUP, PORT);
     let mut joined: HashSet<Ipv4Addr> = HashSet::new();
@@ -199,7 +202,7 @@ async fn serve(mine: &[String]) -> std::io::Result<()> {
             // The address that the one who asks can reach. Others from outside this network get no answer.
             let same = |(ip, mask): &&(Ipv4Addr, Ipv4Addr)| ip.to_bits() & mask.to_bits() == from.ip().to_bits() & mask.to_bits();
             let Some((ip, _)) = here.iter().find(same) else { continue };
-            for a in asked.iter().filter(|a| matches!(a.kind, A | AAAA | ANY) && mine.contains(&a.name)) {
+            for a in asked.iter().filter(|a| matches!(a.kind, A | AAAA | ANY) && (mine.contains(&a.name) || check && a.name.ends_with(CHECK))) {
                 let legacy = from.port() != PORT;
                 let to = if legacy || a.alone { from } else { group };
                 let _ = socket2::SockRef::from(&socket).set_multicast_if_v4(ip);
