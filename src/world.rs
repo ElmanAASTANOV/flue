@@ -4,6 +4,7 @@ use crate::balance::{Group, Target};
 use crate::cache::Cache;
 use crate::gate::{self, KeyFile, Limiter};
 use crate::places::Places;
+use crate::seen::Seen;
 use crate::settings::{Route, Settings, Site};
 use crate::tls;
 use rustls::ServerConfig;
@@ -98,6 +99,7 @@ pub struct World {
     pub started: Instant,
     plan: RwLock<Arc<Plan>>,
     pub cache: Arc<Cache>,
+    pub seen: Seen,
     /// Two texts at a time. Each takes a quarter of a megabyte.
     pub squeezing: Arc<Semaphore>,
     pub open: AtomicU32,
@@ -123,7 +125,7 @@ impl World {
             targets: HashMap::new(), problems: Vec::new(),
         };
         let world = World {
-            places, started: Instant::now(), plan: RwLock::new(Arc::new(empty)), cache: Arc::default(), squeezing: Arc::new(Semaphore::new(2)), open: AtomicU32::new(0),
+            places, started: Instant::now(), plan: RwLock::new(Arc::new(empty)), cache: Arc::default(), seen: Seen::new(), squeezing: Arc::new(Semaphore::new(2)), open: AtomicU32::new(0),
             freed: Notify::new(), visitors: Mutex::default(), turned_away: AtomicU64::new(0), fell: Notify::new(), followed: AtomicBool::new(false), provider, tickets,
         };
         let plan = world.prepare(settings, false)?;
@@ -196,9 +198,20 @@ impl World {
             }
         }
         wild.sort_by_key(|(end, _): &(String, _)| std::cmp::Reverse(end.len()));
+        let own = settings.sites.iter().find(|s| s.certificate.as_deref() == Some("home") && !s.host.contains('*')).filter(|_| settings.https != 0);
+        let mut sure = settings.names && own.is_some_and(|s| s.host.ends_with(".local"));
+        if sure {
+            let host = format!("*{}", tls::CHECK);
+            match tls::load(&self.provider, &self.places, "home", &host) {
+                Ok(key) => chooser.add(&host, key),
+                Err(e) => {
+                    sure = false;
+                    problem(e)?;
+                }
+            }
+        }
         let tls = if chooser.is_empty() { None } else { Some(tls::config(&self.provider, &self.tickets, chooser)?) };
-        let own = settings.sites.iter().find(|s| s.certificate.as_deref() == Some("home") && !s.host.contains('*'));
-        let trust = match own.filter(|_| settings.https != 0).map(|s| tls::Trust::new(&self.places.state, &s.host, settings.https)) {
+        let trust = match own.map(|s| tls::Trust::new(&self.places.state, &s.host, settings.https, sure)) {
             Some(Err(e)) => problem(e).map(|()| None)?,
             Some(Ok(trust)) => Some(trust),
             None => None,

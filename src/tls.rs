@@ -24,6 +24,9 @@ macro_rules! date {
 }
 
 const DAY: u64 = 86_400;
+/// Any name that ends like this leads here too. A browser remembers for good that somebody went on despite its warning, so
+/// only a name that it never met tells whether it trusts us.
+pub const CHECK: &str = ".flue-check.local";
 /// 2026-12-01. A Pi Zero has no clock of its own, so before it reached a time server it may think it is 1970.
 const EARLIEST: u64 = 1_796_083_200;
 
@@ -196,20 +199,24 @@ pub fn home_root(state: &Path) -> Result<String, String> {
 
 /// What a device at home needs to trust us: the certificate, and a page that tells how to add it.
 pub struct Trust {
+    /// The names of `CHECK` lead here.
+    pub sure: bool,
     pub certificate: String,
     pub page: String,
 }
 
 impl Trust {
-    /// `host` is a site with a certificate of ours. A device that can open it has done all of it.
-    pub fn new(state: &Path, host: &str, port: u16) -> Result<Trust, String> {
+    /// `host` is a site with a certificate of ours. With `sure`, the names of `CHECK` lead here too.
+    pub fn new(state: &Path, host: &str, port: u16, sure: bool) -> Result<Trust, String> {
         let root = Root::open(state)?;
         let safe = |s: &str| s.chars().filter(|c| c.is_alphanumeric() || " .-_".contains(*c)).collect::<String>();
         let name = safe(&root.name);
-        let open = format!("https://{host}{}", if port == 443 { String::new() } else { format!(":{port}") });
+        let port = if port == 443 { String::new() } else { format!(":{port}") };
+        let open = format!("https://{host}{port}");
+        let check = if sure { format!("https://*{CHECK}{port}/.flue/ok") } else { String::new() };
         let page = include_str!("trust.html").replace("%DEVICE%", name.strip_prefix("Flue on ").unwrap_or(&name)).replace("%NAME%", &name)
-            .replace("%CHECK%", &format!("{open}/.flue/ok")).replace("%OPEN%", &open).replace("%HOST%", host);
-        Ok(Trust { certificate: root.certificate, page })
+            .replace("%CHECK%", &check).replace("%OPEN%", &open).replace("%HOST%", host);
+        Ok(Trust { sure, certificate: root.certificate, page })
     }
 }
 

@@ -9,6 +9,7 @@ mod gate;
 mod names;
 mod places;
 mod proxy;
+mod seen;
 mod server;
 mod settings;
 mod stream;

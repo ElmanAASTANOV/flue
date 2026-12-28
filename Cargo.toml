@@ -1,6 +1,6 @@
 [package]
 name = "flue"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "A small web server and proxy for the Raspberry Pi Zero W"
 license = "MIT"

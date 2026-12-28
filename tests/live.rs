@@ -321,6 +321,42 @@ fn shares_visitors_between_copies_and_skips_one_that_is_down() {
 }
 
 #[test]
+fn tells_which_copy_got_which_request() {
+    let (one, two) = (App::named("one"), App::named("two"));
+    let b = Bench::new(&format!("[[site]]\nhost = \"*\"\n[[site.route]]\nto = [\"127.0.0.1:{}\", \"127.0.0.1:{}\"]\n[[site]]\nhost = \"keys\"\n[[site.route]]\nto = [\"127.0.0.1:{}\"]\napi_key = true\n", one.port, two.port, one.port));
+    // The bench has asked for the status already. Requests from before a new look at it count too.
+    b.get("x", "/first?token=secret", "");
+    b.visit().ask("POST", "x", "/second", "", b"hello");
+    b.get("keys", "/third", "");
+    let seen = b.status()["visits"].clone();
+    let short: Vec<_> = seen.as_array().unwrap().iter().map(|v| (v["at"].as_str().unwrap(), v["method"].as_str().unwrap(), v["path"].as_str().unwrap(), v["to"].as_str().unwrap_or("Flue"), v["status"].as_u64().unwrap())).collect();
+    let to = |a: &App| format!("127.0.0.1:{}", a.port);
+    assert_eq!(short, [("*", "GET", "/first", to(&one).as_str(), 200), ("*", "POST", "/second", to(&two).as_str(), 200), ("keys", "GET", "/third", "Flue", 401)]);
+    assert!(!seen.to_string().contains("secret"));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert!(seen.as_array().unwrap().iter().all(|v| now - v["time"].as_u64().unwrap() < 60_000));
+    (0..90).for_each(|i| drop(b.get("x", &format!("/{i}"), "")));
+    let seen = b.status()["visits"].as_array().unwrap().clone();
+    assert_eq!((seen.len(), seen[59]["path"].as_str(), seen[59]["n"].as_u64()), (60, Some("/89"), Some(93)));
+}
+
+#[test]
+fn tells_everybody_the_addresses_but_no_more() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::named("app");
+    let b = Bench::new(&format!("{}\n[[forward]]\nport = {}\nto = [\"127.0.0.1:{}\"]\n", site("one.local", &app, "api_key = true\n"), free_port(), app.port));
+    let file = b.root.join("var/lib/flue/addresses.json");
+    let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(read()["site"], json!([{ "host": "one.local", "app": null, "certificate": null, "route": [{ "path": "/", "to": [format!("127.0.0.1:{}", app.port)] }] }]));
+    assert_eq!((read()["http"].as_u64(), read()["forward"].as_array().unwrap().len()), (Some(b.http.into()), 1));
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o644, 0o711));
+    b.write(&site("two.local", &app, ""));
+    b.ok(&["reload"], "");
+    assert_eq!(read()["site"][0]["host"], "two.local");
+}
+
+#[test]
 fn asks_a_page_how_the_app_is() {
     let well = Arc::new(AtomicBool::new(true));
     let is = well.clone();
@@ -437,6 +473,16 @@ fn speaks_https_with_certificates_of_its_own_and_others() {
     assert_eq!((file.header("content-type"), file.text().trim()), ("application/x-x509-ca-cert", b.ok(&["home-certificate"], "").as_str()));
     assert_eq!(secure(&b, &trusting(&b, &[&rustls::version::TLS13]), "app.local").unwrap().ask("GET", "app.local", "/.flue/ok", "", b"").code, 200);
     assert_ne!(b.code("127.0.0.1", "/.flue/ok", ""), 200, "only a safe visit proves anything");
+    assert!(page.text().contains("sure=''") && !page.text().contains("%CHECK"), "without names, nobody finds a new name");
+    // With names, the page asks for one that no browser ever met. Only real trust opens that.
+    let own = format!("http = {}\nhttps = {}\nnames = true\n", b.http, b.https);
+    b.write(&(own + &secure_site("app.local", "home")));
+    b.ok(&["reload"], "");
+    assert!(b.get("127.0.0.1", "/.flue/trust", "").text().contains(&format!("https://*.flue-check.local:{}/.flue/ok", b.https)));
+    let new = "c123.flue-check.local";
+    assert_eq!(secure(&b, &trusting(&b, &[&rustls::version::TLS13]), new).unwrap().ask("GET", new, "/.flue/ok", "", b"").code, 200);
+    b.write(&secure_site("app.local", "home"));
+    b.ok(&["reload"], "");
     // A certificate from somewhere else. Flue's own will do, under another name.
     let read = |end| fs::read_to_string(b.root.join(format!("var/lib/flue/app.local.{end}"))).unwrap();
     let both = read("pem") + &read("key");
@@ -642,7 +688,9 @@ fn passes_on_any_port() {
         assert!(got == sent);
     })).collect();
     threads.into_iter().for_each(|t| t.join().unwrap());
-    assert_eq!(b.status()["forwards"][0]["count"]["requests"], 6);
+    let now = b.status();
+    assert_eq!(now["forwards"][0]["count"]["requests"], 6);
+    assert_eq!((now["visits"].as_array().unwrap().len(), &now["visits"][0]["at"]), (6, &json!(format!(":{port}"))));
 }
 
 #[test]

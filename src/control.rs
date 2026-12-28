@@ -2,7 +2,7 @@
 //! folder that only root and Flue can open.
 
 use crate::balance::Target;
-use crate::places::Places;
+use crate::places::{Places, write_whole};
 use crate::server::{self, Order};
 use crate::settings::Settings;
 use crate::world::{Count, Role, World};
@@ -64,6 +64,7 @@ impl Keeper {
             return Err(if problems.is_empty() { "The settings name no port".into() } else { problems.join(". ") });
         }
         *self.problems.lock().unwrap() = problems;
+        self.tell_addresses();
         Ok(())
     }
 
@@ -94,7 +95,30 @@ impl Keeper {
         }
         self.problems.lock().unwrap().clear();
         self.names.send_replace(());
+        self.tell_addresses();
         Ok(json!({ "restart": threads != self.threads.len() }))
+    }
+
+    /// The settings are for root alone. Where an app can be found is no secret, so any user may read that much.
+    fn tell_addresses(&self) {
+        let (places, plan) = (&self.world.places, self.world.plan());
+        let s = &plan.settings;
+        let sites: Vec<Value> = s.sites.iter().map(|s| json!({
+            "host": s.host, "app": s.app, "certificate": s.certificate, "route": s.routes.iter().map(|r| json!({ "path": r.path, "to": r.to })).collect::<Vec<_>>(),
+        })).collect();
+        let forwards: Vec<Value> = s.forwards.iter().map(|f| json!({ "port": f.port, "to": f.to, "app": f.app })).collect();
+        let text = json!({ "http": s.http, "https": s.https, "site": sites, "forward": forwards }).to_string();
+        let open = |file: &std::path::Path, mode| fs::set_permissions(file, fs::Permissions::from_mode(mode));
+        let done = (|| {
+            if fs::read_to_string(&places.addresses).ok().as_deref() != Some(text.as_str()) {
+                write_whole(&places.addresses, text.as_bytes())?;
+            }
+            open(&places.addresses, 0o644)?;
+            open(&places.state, 0o711) // others may open this file, but not list what else is there
+        })();
+        if let Err(e) = done {
+            println!("{}: {e}", places.addresses.display());
+        }
     }
 
     /// Lets go of all ports, so that a visitor hears at once that nobody is here.
@@ -113,7 +137,8 @@ impl Keeper {
         told.collect::<Vec<_>>().join(",")
     }
 
-    fn status(&self) -> Value {
+    /// With the requests after number `told`.
+    fn status(&self, told: &mut u64) -> Value {
         let plan = self.world.plan();
         let n = |v: &AtomicU64| v.load(Relaxed);
         let count = |c: &Count| json!({ "requests": n(&c.requests), "errors": n(&c.errors), "refused": n(&c.refused), "cached": n(&c.cached), "bytes": n(&c.bytes) });
@@ -135,7 +160,7 @@ impl Keeper {
             "version": env!("CARGO_PKG_VERSION"), "uptime_s": self.world.started.elapsed().as_secs(), "threads": self.threads.len(),
             "memory": memory(), "connections": self.world.open.load(Relaxed), "max_connections": plan.settings.max_connections,
             "turned_away": n(&self.world.turned_away), "cache_bytes": cache, "cache_answers": kept,
-            "http": plan.settings.http, "https": plan.settings.https, "sites": sites, "forwards": forwards, "targets": targets, "problems": problems,
+            "http": plan.settings.http, "https": plan.settings.https, "sites": sites, "forwards": forwards, "targets": targets, "visits": self.world.seen.look(told), "problems": problems,
         })
     }
 
@@ -152,9 +177,10 @@ impl Keeper {
                     let (read, mut write) = stream.into_split();
                     // One connection may ask again and again, so watching costs no new process each time.
                     let mut lines = tokio::io::BufReader::new(read.take(1 << 20)).lines();
+                    let mut told = 0;
                     while let Ok(Some(line)) = lines.next_line().await {
                         let result = match serde_json::from_str(&line) {
-                            Ok(Request::Status) => Ok(me.status()),
+                            Ok(Request::Status) => Ok(me.status(&mut told)),
                             Ok(Request::Reload) => me.reload(),
                             Ok(Request::Handover) => Ok(json!({})),
                             Err(e) => Err(format!("Flue does not understand this: {e}")),
