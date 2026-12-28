@@ -1,0 +1,10 @@
+#!/bin/sh
+# Builds the finished programs for the Pi into dist: flue-arm for the Zero W and other 32-bit systems, flue-arm64 for
+# the rest. Needs zig and cargo-zigbuild, because the encryption library has parts in C.
+cd "$(dirname "$0")/.." || exit
+command -v cargo >/dev/null || PATH="$(brew --prefix rustup)/bin:$PATH"
+cargo zigbuild --release --locked --target arm-unknown-linux-musleabihf --target aarch64-unknown-linux-musl || exit
+mkdir -p dist
+cp target/arm-unknown-linux-musleabihf/release/flue dist/flue-arm
+cp target/aarch64-unknown-linux-musl/release/flue dist/flue-arm64
+cd dist && shasum -a 256 flue-arm flue-arm64 > SHA256SUMS && ls -l flue-arm flue-arm64

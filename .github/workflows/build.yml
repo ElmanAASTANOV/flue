@@ -1,0 +1,29 @@
+# Builds Flue for both kinds of Pi and tests exactly these programs. The checks of a pull request and the release both use
+# it, so what gets out is what was tested.
+name: Build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04-arm # Flue is a program for ARM
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: scripts/tell-why cargo clippy --locked --all-targets -- -D warnings
+      - run: scripts/tell-why scripts/build
+      - run: scripts/tell-why scripts/test-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flue
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs all tests on Linux in a container, with the finished 64-bit program. Then a few of them with the 32-bit one, on
+# the chip of the Zero W as qemu plays it. Needs Docker and scripts/build. Arguments go to the tests, such as a name.
+cd "$(dirname "$0")/.." || exit
+command -v cargo >/dev/null || PATH="$(brew --prefix rustup)/bin:$PATH"
+T=aarch64-unknown-linux-musl
+[ -x dist/flue-arm64 ] && [ -x dist/flue-arm ] || { echo 'Run scripts/build first' >&2; exit 1; }
+TESTS=$(cargo zigbuild --tests --locked --target $T --message-format=json 2>/dev/null |
+  node -e 'require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l)).filter(m=>m.executable&&m.profile.test).forEach(m=>console.log(m.executable))')
+[ -n "$TESTS" ] || { echo "The tests do not compile. See: cargo zigbuild --tests --target $T" >&2; exit 1; }
+docker build -q -t flue-test - >/dev/null <<'D' || exit
+FROM debian:trixie-slim
+RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends qemu-user curl python3 openssl >/dev/null
+D
+D=$(mktemp -d) && trap 'rm -rf "$D"' EXIT
+cp dist/flue-arm dist/flue-arm64 "$D" && for t in $TESTS; do cp "$t" "$D/$(basename "$t" | sed 's/-.*//')-test"; done
+printf '#!/bin/sh\nexec qemu-arm -cpu arm1176 /t/flue-arm "$@"\n' > "$D/zero" && chmod 755 "$D/zero"
+on() { docker run --rm --init -v "$D:/t:ro" "$@"; }
+on flue-test /t/flue-test "$@" > "$D/1" 2>&1 & a=$!
+on -e FLUE_BIN=/t/flue-arm64 flue-test /t/live-test --nocapture "$@" > "$D/2" 2>&1 & b=$!
+on -e FLUE_BIN=/t/zero flue-test /t/live-test speaks serves passes_requests carries keeps "$@" > "$D/3" 2>&1 & c=$!
+ok=0
+wait $a || ok=1; wait $b || ok=1; wait $c || ok=1
+grep -hE '^test |panicked|^  |MB with' "$D/1" "$D/2" "$D/3"
+exit $ok

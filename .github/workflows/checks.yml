@@ -1,0 +1,38 @@
+# Runs for each pull request, and by "Run workflow": looks for known security problems in what Flue is made of, and runs
+# all tests with the finished programs. The ruleset of main waits for these jobs by name.
+name: Checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: 0.23.0
+      SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get cargo-audit
+        run: |
+          name=cargo-audit-x86_64-unknown-linux-musl-v$VERSION
+          curl -sSfL --retry 3 -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$VERSION/$name.tgz"
+          echo "$SHA256  audit.tgz" | sha256sum --check
+          tar -xzf audit.tgz -C "$RUNNER_TEMP" --strip-components 1 "$name/cargo-audit"
+      - run: scripts/tell-why "$RUNNER_TEMP/cargo-audit" audit
+
+  test:
+    name: Build and test
+    uses: ./.github/workflows/build.yml
